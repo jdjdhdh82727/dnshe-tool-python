@@ -1,0 +1,99 @@
+name: Build & Release Linux Binaries
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.0.0)"
+        required: true
+        default: "v1.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    name: Build (${{ matrix.label }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            arch: x86_64
+            label: Linux x86_64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            label: Linux arm64
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies and PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install click httpx pyinstaller
+
+      - name: Build single-file binary with PyInstaller
+        run: |
+          pyinstaller \
+            --onefile \
+            --clean \
+            --name dnshe-tool \
+            dnshe-tool.py
+
+      - name: Package tar.gz archive
+        run: |
+          mkdir -p pkg/dnshe-tool-linux-${{ matrix.arch }}
+          cp dist/dnshe-tool pkg/dnshe-tool-linux-${{ matrix.arch }}/dnshe-tool
+          chmod +x pkg/dnshe-tool-linux-${{ matrix.arch }}/dnshe-tool
+          cp README.md pkg/dnshe-tool-linux-${{ matrix.arch }}/ 2>/dev/null || true
+          tar -czvf "dnshe-tool-linux-${{ matrix.arch }}.tar.gz" -C pkg "dnshe-tool-linux-${{ matrix.arch }}"
+
+      - name: Upload release archive artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dnshe-tool-linux-${{ matrix.arch }}
+          path: dnshe-tool-linux-${{ matrix.arch }}.tar.gz
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: build-linux
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all built archives
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        run: |
+          cd release-assets
+          sha256sum *.tar.gz > SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        env:
+          TAG_NAME: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
+        run: |
+          if gh release view "$TAG_NAME" --repo jdjdhdh82727/dnshe-tool-python >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" release-assets/*.tar.gz release-assets/SHA256SUMS.txt \
+              --repo jdjdhdh82727/dnshe-tool-python --clobber
+          else
+            gh release create "$TAG_NAME" release-assets/*.tar.gz release-assets/SHA256SUMS.txt \
+              --repo jdjdhdh82727/dnshe-tool-python \
+              --title "dnshe-tool ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}" \
+              --generate-notes
+          fi
